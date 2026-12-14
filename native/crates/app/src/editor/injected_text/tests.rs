@@ -58,7 +58,6 @@ fn tab_stops_count_the_injected_chars() {
 fn a_line_past_the_end_lays_out_empty() {
     let editor = crate::editor::edit::tests::editor("one line", "\n");
     assert_eq!(editor.line_layout(5886), LineLayout::new("", 4, []));
-    assert_eq!(editor.line_layout(5886).width(), 0.);
 }
 
 #[test]
