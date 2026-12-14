@@ -92,6 +92,7 @@ mod power;
 // The process explorer (milestone 19 handoff) is its first caller; until then only its tests build it.
 mod ps;
 mod product;
+mod portable;
 mod update;
 mod profile_template;
 mod timer;
@@ -178,9 +179,12 @@ fn main() -> anyhow::Result<()> {
     }
     let runtime = if args.iter().any(|arg| arg == "--node") { Runtime::Node } else { Runtime::Bun };
     let flag_value = |flag: &str| args.iter().position(|arg| arg == flag).and_then(|i| args.get(i + 1)).cloned();
-    let user_data = match flag_value("--user-data-dir") {
-        Some(dir) => PathBuf::from(dir),
-        None => default_user_data()?,
+    // bootstrap-node.ts `configurePortable`, before main.ts reads the user data path.
+    let portable = portable::configure();
+    let user_data = match (flag_value("--user-data-dir"), portable) {
+        (Some(dir), _) => PathBuf::from(dir),
+        (None, Some(portable)) => portable.join("user-data"),
+        (None, None) => default_user_data()?,
     };
     std::fs::create_dir_all(&user_data).with_context(|| format!("creating {}", user_data.display()))?;
     workbench::command_line::USER_DATA.set(user_data.clone()).expect("set once");
@@ -256,8 +260,10 @@ fn main() -> anyhow::Result<()> {
     perf::mark("code/willLoadExtensions");
     let builtins = scan_system_extensions(&app_root)?;
     perf::mark("code/didScanExtensions");
-    // Artur: user extensions live in ~/.rscode/extensions, the default user data dir's extensions folder.
-    let extensions_folder = flag_value("--extensions-dir").map_or_else(|| user_data.join("extensions"), PathBuf::from);
+    // Artur: user extensions live in ~/.rscode/extensions, the default user data dir's extensions folder;
+    // environmentService.ts `extensionsPath`: `<portable>/extensions` in portable mode.
+    let default_extensions = portable.map_or_else(|| user_data.join("extensions"), |portable| portable.join("extensions"));
+    let extensions_folder = flag_value("--extensions-dir").map_or(default_extensions, PathBuf::from);
     configure_unc_access(&user_data, &extensions_folder);
     // code/electron-main/main.ts `initServices` makes the extensions folder; the extensions watcher watches it.
     std::fs::create_dir_all(&extensions_folder)?;
@@ -266,7 +272,8 @@ fn main() -> anyhow::Result<()> {
     let extension_tests = development.as_ref().is_some_and(|development| development.tests_path.is_some());
     let shared_storage = match extension_tests {
         true => Arc::new(Mutex::new(storage::Storage::in_memory())),
-        false => Arc::new(Mutex::new(open_shared_storage(flag_value("--shared-data-dir").map(PathBuf::from))?)),
+        // Port decision: in portable mode the shared data stays in `<portable>/shared-data` too.
+        false => Arc::new(Mutex::new(open_shared_storage(flag_value("--shared-data-dir").map(PathBuf::from).or_else(|| portable.map(|portable| portable.join("shared-data"))))?)),
     };
     let cli_profile = CliProfile::from_args(&args, std::env::var("VSCODE_CLI").is_ok_and(|cli| cli == "1"));
     // app.ts: a start with a forced profile opens only its new empty window.
