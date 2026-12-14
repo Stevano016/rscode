@@ -193,21 +193,15 @@ fn x11_grabs_fail_when_taken_and_report_presses() {
 #[cfg(windows)]
 #[test]
 fn every_window_has_its_own_hot_keys() {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_HOTKEY};
-
     let (first_sender, mut first) = futures::channel::mpsc::unbounded();
     let (second_sender, mut second) = futures::channel::mpsc::unbounded();
     let mut first_keys = super::HotKeys::new(first_sender);
     let mut second_keys = super::HotKeys::new(second_sender);
-    assert!(!first_keys.window().is_null() && !second_keys.window().is_null());
-    assert_ne!(first_keys.window(), second_keys.window());
-
     let k = candidate("Ctrl+Alt+Shift+K", "ctrl+alt+shift+k", "cmd", None, false);
     assert!(first_keys.register(&k));
     assert!(!second_keys.register(&k), "the first window holds the combination");
 
-    // SAFETY: the window is this thread's, made by `HotKeys::new` above.
-    unsafe { SendMessageW(second_keys.window(), WM_HOTKEY, 7, 0) };
+    second_keys.press(7);
     assert_eq!(second.try_recv().unwrap(), 7);
     assert!(first.try_recv().unwrap_err().is_empty(), "the press went to the other window only");
 

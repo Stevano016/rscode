@@ -45,9 +45,11 @@ impl HotKeys {
         HotKeys { window, hot_keys: HashMap::new(), next_id: 1 }
     }
 
+    /// A press of hot key `id` as Windows reports it, for the tests.
     #[cfg(test)]
-    pub(crate) fn window(&self) -> HWND {
-        self.window
+    pub(crate) fn press(&self, id: usize) {
+        // SAFETY: `window` is this thread's window made in `new`; a same-thread SendMessageW calls `window_proc` directly.
+        unsafe { windows_sys::Win32::UI::WindowsAndMessaging::SendMessageW(self.window, WM_HOTKEY, id, 0) };
     }
 
     pub fn accelerator(&self, id: u32) -> Option<&str> {
