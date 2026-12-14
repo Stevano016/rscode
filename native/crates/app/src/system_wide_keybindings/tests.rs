@@ -188,6 +188,34 @@ fn x11_grabs_fail_when_taken_and_report_presses() {
     assert_eq!(hot_keys.accelerator(id), Some("Ctrl+Alt+K"));
 }
 
+/// Open Folder replaces the workbench window with a new one in the same process: the second `HotKeys::new` must not
+/// panic, a press reaches the window it was registered on, and a dropped window frees its accelerators.
+#[cfg(windows)]
+#[test]
+fn every_window_has_its_own_hot_keys() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_HOTKEY};
+
+    let (first_sender, mut first) = futures::channel::mpsc::unbounded();
+    let (second_sender, mut second) = futures::channel::mpsc::unbounded();
+    let mut first_keys = super::HotKeys::new(first_sender);
+    let mut second_keys = super::HotKeys::new(second_sender);
+    assert!(!first_keys.window().is_null() && !second_keys.window().is_null());
+    assert_ne!(first_keys.window(), second_keys.window());
+
+    let k = candidate("Ctrl+Alt+Shift+K", "ctrl+alt+shift+k", "cmd", None, false);
+    assert!(first_keys.register(&k));
+    assert!(!second_keys.register(&k), "the first window holds the combination");
+
+    // SAFETY: the window is this thread's, made by `HotKeys::new` above.
+    unsafe { SendMessageW(second_keys.window(), WM_HOTKEY, 7, 0) };
+    assert_eq!(second.try_recv().unwrap(), 7);
+    assert!(first.try_recv().unwrap_err().is_empty(), "the press went to the other window only");
+
+    drop(first_keys);
+    assert!(first.try_recv().unwrap_err().is_closed(), "dropping the window drops its sender");
+    assert!(second_keys.register(&k), "the dropped window freed the combination");
+}
+
 /// xdg_shortcut.cc `AcceleratorToXdgShortcut`.
 #[cfg(target_os = "linux")]
 #[test]

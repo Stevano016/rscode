@@ -2,21 +2,23 @@
 //! RegisterHotKey on a hidden window of the main thread, which GPUI's message loop serves WM_HOTKEY to.
 
 use std::collections::HashMap;
-use std::sync::OnceLock;
+use std::sync::Once;
 
 use futures::channel::mpsc::UnboundedSender;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, RegisterHotKey, UnregisterHotKey};
-use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DefWindowProcW, HWND_MESSAGE, RegisterClassW, WM_HOTKEY, WNDCLASSW};
+use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetWindowLongPtrW, HWND_MESSAGE, RegisterClassW, SetWindowLongPtrW, WM_HOTKEY, WNDCLASSW};
 use windows_sys::w;
 
 use super::{Candidate, ShortcutRegistry};
 use crate::keybindings;
 
-static PRESSES: OnceLock<UnboundedSender<u32>> = OnceLock::new();
+static REGISTER_CLASS: Once = Once::new();
 
 /// The hot keys registered on a message-only window; a press sends its id to the receiver `HotKeys::new` was given.
+/// Every workbench window of the process makes its own (Open Folder replaces the window with a new one), so the
+/// sender lives in the window's GWLP_USERDATA, not in a process-wide static.
 pub struct HotKeys {
     window: HWND,
     hot_keys: HashMap<String, u32>,
@@ -24,17 +26,28 @@ pub struct HotKeys {
 }
 
 impl HotKeys {
-    /// Makes the window on this thread, GPUI's main one; call it once, the window lives as long as the process.
+    /// Makes the window on this thread, GPUI's main one; it lives until the `HotKeys` is dropped on that thread.
     pub fn new(presses: UnboundedSender<u32>) -> HotKeys {
-        PRESSES.set(presses).expect("HotKeys::new runs once");
         let class = w!("RSCodeGlobalShortcuts");
-        // SAFETY: the class is registered once with a static window procedure; the window has no other state.
+        // SAFETY: the class is registered once per process with a static window procedure; the window's only
+        // state is the boxed sender in GWLP_USERDATA, which `drop` takes back before it destroys the window.
         let window = unsafe {
             let instance = GetModuleHandleW(std::ptr::null());
-            RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(window_proc), hInstance: instance, lpszClassName: class, ..std::mem::zeroed() });
-            CreateWindowExW(0, class, std::ptr::null(), 0, 0, 0, 0, 0, HWND_MESSAGE, std::ptr::null_mut(), instance, std::ptr::null())
+            REGISTER_CLASS.call_once(|| {
+                RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(window_proc), hInstance: instance, lpszClassName: class, ..std::mem::zeroed() });
+            });
+            let window = CreateWindowExW(0, class, std::ptr::null(), 0, 0, 0, 0, 0, HWND_MESSAGE, std::ptr::null_mut(), instance, std::ptr::null());
+            if !window.is_null() {
+                SetWindowLongPtrW(window, GWLP_USERDATA, Box::into_raw(Box::new(presses)) as isize);
+            }
+            window
         };
         HotKeys { window, hot_keys: HashMap::new(), next_id: 1 }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn window(&self) -> HWND {
+        self.window
     }
 
     pub fn accelerator(&self, id: u32) -> Option<&str> {
@@ -66,12 +79,36 @@ impl ShortcutRegistry for HotKeys {
     }
 }
 
+impl Drop for HotKeys {
+    /// Frees the accelerators for the next window's `HotKeys` (RegisterHotKey fails on a combination another window
+    /// holds) and destroys the window; runs on the main thread that made it, as DestroyWindow requires.
+    fn drop(&mut self) {
+        if self.window.is_null() {
+            return;
+        }
+        // SAFETY: `window` is the window `new` made on this thread and every id was registered on it; the sender is
+        // detached from the window before it is freed, so `window_proc` never reads a freed one.
+        unsafe {
+            for id in self.hot_keys.values() {
+                UnregisterHotKey(self.window, *id as i32);
+            }
+            let presses = SetWindowLongPtrW(self.window, GWLP_USERDATA, 0) as *mut UnboundedSender<u32>;
+            DestroyWindow(self.window);
+            if !presses.is_null() {
+                drop(Box::from_raw(presses));
+            }
+        }
+    }
+}
+
 unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    if message == WM_HOTKEY
-        && let Some(presses) = PRESSES.get()
-    {
-        let _ = presses.unbounded_send(wparam as u32);
-        return 0;
+    if message == WM_HOTKEY {
+        // SAFETY: GWLP_USERDATA is 0 or the sender `HotKeys::new` boxed for this window, freed only after `drop` reset it.
+        let presses = unsafe { (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const UnboundedSender<u32>).as_ref() };
+        if let Some(presses) = presses {
+            let _ = presses.unbounded_send(wparam as u32);
+            return 0;
+        }
     }
     // SAFETY: the arguments Windows passed this window procedure.
     unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
