@@ -58,6 +58,7 @@ Every file of `native/crates` that has `unsafe` code, with what it calls and the
 | `app/src/power/windows.rs` | Power requests, idle and battery queries, the input desktop, `SystemParametersInfoW`, a hidden window for power and session events | The request and desktop handles are closed once. Each query writes a struct with its size set or one BOOL. The window and its thread live as long as the app. |
 | `app/src/ps.rs` | Toolhelp process snapshot, `OpenProcess`, `NtQueryInformationProcess`, memory and CPU times | Each handle is closed once. Entry structs have their size set. The command line is read from a buffer of the length the first call asked for. |
 | `app/src/shell_env.rs` | `pre_exec` with `setsid` | Only async-signal-safe calls between fork and exec. |
+| `app/src/portable.rs` | `std::env::set_var` / `remove_var` in `configure` | Called from main before `launch::listen` starts the launch thread: no other thread exists yet. |
 | `app/src/system_wide_keybindings/macos.rs` | Carbon hot keys | The sender box is leaked for the life of the app. A hot key is unregistered once. |
 | `app/src/system_wide_keybindings/windows.rs` | `RegisterHotKey` on a message-only window | One message-only window per `HotKeys` on the main thread; its boxed sender lives in GWLP_USERDATA and `drop` resets it before freeing it. A hot key is unregistered once. |
 | `app/src/terminal/profiles.rs` | `getpwuid_r` | The buffer belongs to the caller, so the call is safe on any thread. |
