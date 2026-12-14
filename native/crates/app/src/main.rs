@@ -179,15 +179,6 @@ fn main() -> anyhow::Result<()> {
     }
     let runtime = if args.iter().any(|arg| arg == "--node") { Runtime::Node } else { Runtime::Bun };
     let flag_value = |flag: &str| args.iter().position(|arg| arg == flag).and_then(|i| args.get(i + 1)).cloned();
-    // bootstrap-node.ts `configurePortable`, before main.ts reads the user data path.
-    let portable = portable::configure();
-    let user_data = match (flag_value("--user-data-dir"), portable) {
-        (Some(dir), _) => PathBuf::from(dir),
-        (None, Some(portable)) => portable.join("user-data"),
-        (None, None) => default_user_data()?,
-    };
-    std::fs::create_dir_all(&user_data).with_context(|| format!("creating {}", user_data.display()))?;
-    workbench::command_line::USER_DATA.set(user_data.clone()).expect("set once");
     // Packaged (product::BUNDLED_APP) the app files sit beside the binary's folder; run from the
     // checkout they are the VS Code tree (VSCODE_SRC, native/vscode_src.rs).
     #[cfg(target_os = "macos")]
@@ -195,13 +186,23 @@ fn main() -> anyhow::Result<()> {
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     let bundled = std::env::current_exe()?.parent().map(|root| root.join("resources/app"));
     let bundled = bundled.filter(|app| app.join("product.json").is_file());
+    let packaged = bundled.is_some();
+    let app_root = bundled.unwrap_or_else(|| std::env::var_os("VSCODE_SRC").map_or_else(|| PathBuf::from(env!("VSCODE_SRC")), PathBuf::from));
+    product::load(&app_root, product::is_bundled(&app_root));
+    // bootstrap-node.ts `configurePortable`, before main.ts reads the user data path.
+    let portable = portable::configure(packaged);
+    let user_data = match (flag_value("--user-data-dir"), portable) {
+        (Some(dir), _) => PathBuf::from(dir),
+        (None, Some(portable)) => portable.join("user-data"),
+        (None, None) => default_user_data()?,
+    };
+    std::fs::create_dir_all(&user_data).with_context(|| format!("creating {}", user_data.display()))?;
+    workbench::command_line::USER_DATA.set(user_data.clone()).expect("set once");
     // process.ts `cwd()`: cli.rs passes its folder in `VSCODE_CWD`, `open` starts the app in `/`.
     let working_dir = match std::env::var_os("VSCODE_CWD") {
         Some(cwd) => PathBuf::from(cwd),
         None => std::env::current_dir()?,
     };
-    let app_root = bundled.unwrap_or_else(|| std::env::var_os("VSCODE_SRC").map_or_else(|| PathBuf::from(env!("VSCODE_SRC")), PathBuf::from));
-    product::load(&app_root, product::is_bundled(&app_root));
     if product::is_stable() {
         config::registry::use_stable_quality();
     }
@@ -262,8 +263,7 @@ fn main() -> anyhow::Result<()> {
     perf::mark("code/didScanExtensions");
     // Artur: user extensions live in ~/.rscode/extensions, the default user data dir's extensions folder;
     // environmentService.ts `extensionsPath`: `<portable>/extensions` in portable mode.
-    let default_extensions = portable.map_or_else(|| user_data.join("extensions"), |portable| portable.join("extensions"));
-    let extensions_folder = flag_value("--extensions-dir").map_or(default_extensions, PathBuf::from);
+    let extensions_folder = flag_value("--extensions-dir").map_or_else(|| portable::extensions_folder(&user_data), PathBuf::from);
     configure_unc_access(&user_data, &extensions_folder);
     // code/electron-main/main.ts `initServices` makes the extensions folder; the extensions watcher watches it.
     std::fs::create_dir_all(&extensions_folder)?;
