@@ -354,6 +354,12 @@ impl OpenEditor {
     /// The x of every column of model line `line`.
     pub fn line_layout(&self, line: usize) -> LineLayout {
         let document = self.document();
+        // A caller holding a line of another, longer model (#482: a copy on Windows) gets an empty line, not an index
+        // panic: the panic runs inside the window procedure, where it cannot unwind and aborts the app.
+        if line >= document.lines.len() {
+            eprintln!("[Editor] line_layout({line}) of a model with {} lines; laid out as an empty line.", document.lines.len());
+            return LineLayout::new("", document.indentation.tab_size, []);
+        }
         let splits = self.hint_splits(line);
         let columns = |index: usize, injection: &InjectedText| {
             let split_padding = |(_, char): &(usize, usize)| -> f32 {
