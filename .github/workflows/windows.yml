@@ -11,6 +11,14 @@ on:
         description: An Insiders build (quality insider, version <VERSION>-insider)
         type: boolean
         default: false
+      publish:
+        description: "Fork only: publish the x64 setup and zip as a GitHub Release of this repository after a green build"
+        type: boolean
+        default: false
+      tag:
+        description: "Fork only: the release's tag (with publish)"
+        type: string
+        default: v1.150.0.1-fork.1
 
 permissions:
   contents: read
@@ -27,8 +35,6 @@ jobs:
         include:
           - arch: x64
             runner: windows-latest
-          - arch: arm64
-            runner: windows-11-arm
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 240
     steps:
@@ -152,3 +158,32 @@ jobs:
             native/target/RSCodeUserSetup-${{ matrix.arch }}-*.exe
             native/target/win32-${{ matrix.arch }}*.json
           if-no-files-found: error
+
+  # Fork only: the build above, published as a pre-release of this repository (never of rokartur/rscode).
+  release:
+    needs: windows
+    if: ${{ inputs.publish && github.repository != 'rokartur/rscode' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: win32-x64
+          path: dist
+      - name: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          ls -la dist
+          gh release create "$TAG" dist/*.exe dist/*.zip \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+            --title "RSCode $TAG (unofficial build)" \
+            --notes "Unofficial build of rokartur/rscode from branch ${GITHUB_REF_NAME} ($GITHUB_SHA), with fixes not yet merged upstream:
+          - Open Folder no longer aborts the app on Windows (rokartur/rscode#496)
+          - Copying in the editor no longer aborts the app on Windows (rokartur/rscode#482)
+          - Portable mode: a data folder beside rscode.exe (zip build only) (rokartur/rscode#499)
+          - curl.exe console windows no longer pop up (already on upstream main)
+
+          The setup is not code-signed, so Windows SmartScreen warns on first run."
